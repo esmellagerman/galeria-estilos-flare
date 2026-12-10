@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Blueprint — Tablero Eléctrico (P = V × I / Falla a tierra)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0d1116;color:#e7f0f9;font:13px Consolas,monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:10px;padding:12px}
+  .wrap{position:relative;box-shadow:0 24px 60px rgba(0,0,0,.75);border:1px solid #1e2a3a;border-radius:4px;overflow:hidden;line-height:0}
+  canvas{display:block;height:88vh;width:auto;max-width:96vw;aspect-ratio:9/16;background:#142d63}
+  .hud{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+  button{background:#152238;color:#e7f0f9;border:1px solid #2b4c8c;border-radius:4px;padding:6px 14px;font:12px Consolas,monospace;cursor:pointer}
+  button:hover{border-color:#e7f0f9}
+  .time{color:#8faad6;min-width:90px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap"><canvas id="c" width="1080" height="1920"></canvas></div>
+<div class="hud">
+  <button id="playBtn">⏸ Pausar</button>
+  <button id="restartBtn">↺ Reiniciar</button>
+  <span class="time" id="timeLbl">0.0 / 12.0 s</span>
+</div>
+
+<script>
+const C = document.getElementById("c");
+const ctx = C.getContext("2d");
+const W = 1080, H = 1920, DUR = 12.0;
+
+// 1. Generar papel cianotipo procedural en offscreen canvas
+const paper = document.createElement("canvas");
+paper.width = W; paper.height = H;
+const pctx = paper.getContext("2d");
+(function buildPaper() {
+  const g = pctx.createRadialGradient(W*0.48, H*0.42, 120, W*0.5, H*0.5, H*0.72);
+  g.addColorStop(0, "#244f99");
+  g.addColorStop(0.55, "#1a3c7a");
+  g.addColorStop(1, "#112857");
+  pctx.fillStyle = g;
+  pctx.fillRect(0, 0, W, H);
+
+  // Grilla sutil de plano
+  pctx.strokeStyle = "rgba(231,240,249,0.045)";
+  pctx.lineWidth = 1;
+  for (let x = 60; x < W; x += 60) { pctx.beginPath(); pctx.moveTo(x, 0); pctx.lineTo(x, H); pctx.stroke(); }
+  for (let y = 60; y < H; y += 60) { pctx.beginPath(); pctx.moveTo(0, y); pctx.lineTo(W, y); pctx.stroke(); }
+
+  // Fibras / motas de emulsión
+  for (let i = 0; i < 4500; i++) {
+    const x = Math.random() * W, y = Math.random() * H;
+    const a = Math.random() * 0.045;
+    pctx.fillStyle = Math.random() > 0.5 ? `rgba(231,240,249,${a})` : `rgba(7,18,43,${a})`;
+    pctx.fillRect(x, y, 1 + Math.random()*2, 1 + Math.random()*2);
+  }
+
+  // Pliegues del plano (horizontal al medio y vertical)
+  const drawCrease = (x1,y1,x2,y2) => {
+    pctx.save();
+    pctx.strokeStyle = "rgba(231,240,249,0.09)"; pctx.lineWidth = 2;
+    pctx.beginPath(); pctx.moveTo(x1,y1); pctx.lineTo(x2,y2); pctx.stroke();
+    pctx.strokeStyle = "rgba(6,14,34,0.22)"; pctx.lineWidth = 3;
+    pctx.beginPath(); pctx.moveTo(x1+2,y1+2); pctx.lineTo(x2+2,y2+2); pctx.stroke();
+    pctx.restore();
+  };
+  drawCrease(0, H*0.5, W, H*0.5);
+  drawCrease(W*0.5, 0, W*0.5, H);
+})();
+
+// Helpers de animación
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const prog = (t, a, b) => clamp01((t - a) / (b - a));
+const easeOut = x => 1 - Math.pow(1 - x, 3);
+const easeInOut = x => x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3)/2;
+
+// Trazo progresivo de polilínea con punta luminosa
+function drawPathProg(pts, p, lw = 2.4, color = "#e7f0f9", dash = []) {
+  if (p <= 0 || pts.length < 2) return;
+  let total = 0, segs = [];
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - pts[i-1][0], dy = pts[i][1] - pts[i-1][1];
+    const len = Math.hypot(dx, dy);
+    segs.push(len); total += len;
+  }
+  let target = total * clamp01(p), acc = 0, tip = pts[0];
+  ctx.save();
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const len = segs[i-1];
+    if (acc + len <= target) {
+      ctx.lineTo(pts[i][0], pts[i][1]);
+      tip = pts[i];
+      acc += len;
+    } else {
+      const r = (target - acc) / (len || 1);
+      tip = [pts[i-1][0] + (pts[i][0]-pts[i-1][0])*r, pts[i-1][1] + (pts[i][1]-pts[i-1][1])*r];
+      ctx.lineTo(tip[0], tip[1]);
+      break;
+    }
+  }
+  ctx.stroke();
+  if (p > 0 && p < 1) {
+    ctx.setLineDash([]);
+    const g = ctx.createRadialGradient(tip[0], tip[1], 1, tip[0], tip[1], 14);
+    g.addColorStop(0, "rgba(255,255,255,0.95)");
+    g.addColorStop(1, "rgba(180,220,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(tip[0], tip[1], 14, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Caja con extrusión oblicua (painter's order: relleno azul papel + contorno blanco)
+function drawObliqueBox(x, y, w, h, depth, p, lw = 2.6, hatch = false) {
+  if (p <= 0) return;
+  const dx = depth * 0.72, dy = -depth * 0.55;
+  if (depth > 0.5) {
+    // Cara posterior / lateral
+    ctx.save();
+    ctx.fillStyle = "#173770";
+    ctx.strokeStyle = "rgba(231,240,249,0.75)";
+    ctx.lineWidth = lw * 0.75;
+    ctx.beginPath();
+    ctx.moveTo(x, y); ctx.lineTo(x+dx, y+dy); ctx.lineTo(x+w+dx, y+dy); ctx.lineTo(x+w, y); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = "#122c5c";
+    ctx.beginPath();
+    ctx.moveTo(x+w, y); ctx.lineTo(x+w+dx, y+dy); ctx.lineTo(x+w+dx, y+h+dy); ctx.lineTo(x+w, y+h); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  // Relleno de oclusión (paper fill)
+  if (p >= 1) {
+    ctx.save();
+    ctx.fillStyle = "#193b78";
+    ctx.fillRect(x, y, w, h);
+    if (hatch) {
+      ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+      ctx.strokeStyle = "rgba(231,240,249,0.22)"; ctx.lineWidth = 1;
+      for (let d = -h; d < w + h; d += 12) {
+        ctx.beginPath(); ctx.moveTo(x+d, y+h); ctx.lineTo(x+d+h, y); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  drawPathProg([[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]], p, lw);
+}
+
+function drawTextProg(txt, x, y, p, size = 24, weight = "400", align = "left", color = "#e7f0f9") {
+  if (p <= 0) return;
+  const n = Math.ceil(txt.length * clamp01(p));
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = `${weight} ${size}px Consolas, "Courier New", monospace`;
+  ctx.textAlign = align;
+  ctx.fillText(txt.slice(0, n), x, y);
+  ctx.restore();
+}
+
+function render(t) {
+  ctx.save();
+  // Micro-bump de cámara al caer el sello de falla (t = 9.45s)
+  if (t > 9.45 && t < 9.75) {
+    const k = Math.sin((t - 9.45) * 55) * (1 - (t - 9.45)/0.3) * 6;
+    ctx.translate(k * 0.6, k);
+  }
+
+  ctx.drawImage(paper, 0, 0);
+
+  // FASE 1 (0 - 1.5s): Marco técnico, ejes y rótulo
+  const pFrame = easeOut(prog(t, 0.0, 1.0));
+  drawPathProg([[44,44],[W-44,44],[W-44,H-44],[44,H-44],[44,44]], pFrame, 2.5);
+  drawPathProg([[54,54],[W-54,54],[W-54,H-54],[54,H-54],[54,54]], pFrame, 1.0);
+  // Eje central vertical (long-short dash)
+  drawPathProg([[W/2, 90],[W/2, 1520]], easeOut(prog(t, 0.3, 1.2)), 1.0, "rgba(231,240,249,0.35)", [26,8,6,8]);
+
+  // Encabezado superior
+  drawTextProg("FIG. 1 — TABLERO CCM-01 // POTENCIA Y FALLA A TIERRA", 76, 102, prog(t, 0.4, 1.4), 24, "700");
+  drawPathProg([[76,118],[W-76,118]], prog(t, 0.6, 1.4), 1.4);
+
+  // Rótulo inferior (Title Block)
+  const pTB = easeOut(prog(t, 0.5, 1.5));
+  drawObliqueBox(64, 1610, W-128, 250, 0, pTB, 2.0);
+  drawPathProg([[64,1690],[W-64,1690]], pTB, 1.3);
+  drawPathProg([[64,1775],[W-64,1775]], pTB, 1.3);
+  drawPathProg([[620,1690],[620,1860]], pTB, 1.3);
+  drawTextProg("INGENIO ARGENTO // ESQUEMA UNIFILAR + POTENCIA", 86, 1662, prog(t, 0.8, 1.6), 24, "700");
+  drawTextProg("ECUACIÓN:  P = V × I × √3 × cos φ", 86, 1742, prog(t, 1.0, 1.8), 22);
+  drawTextProg("DWG NO: EL-003   |   ESCALA: 1:10   |   2026-12-09", 86, 1825, prog(t, 1.1, 1.9), 18, "400", "left", "rgba(231,240,249,0.78)");
+  drawTextProg("ESTADO:", 645, 1740, prog(t, 1.1, 1.8), 18, "400", "left", "rgba(231,240,249,0.75)");
+  const estadoTxt = t < 9.45 ? "EN OPERACIÓN" : "REVISIÓN URGENTE";
+  drawTextProg(estadoTxt, 645, 1822, prog(t, 1.2, 2.0), 22, "700", "left", t < 9.45 ? "#e7f0f9" : "#ff6b6b");
+
+  // Factor de proyección oblicua (4.5s -> 6.5s)
+  const depth = 46 * easeInOut(prog(t, 4.5, 6.5));
+
+  // FASE 2 (1.5 - 4.5s): Dibujo del tablero y circuito
+  // Acometida superior (3 fases R-S-T)
+  const pFeed = easeOut(prog(t, 1.5, 2.3));
+  drawPathProg([[360, 210],[360, 340]], pFeed, 3.0);
+  drawPathProg([[540, 210],[540, 340]], pFeed, 3.0);
+  drawPathProg([[720, 210],[720, 340]], pFeed, 3.0);
+  drawTextProg("ACOMETIDA 3×380 V", 540, 185, prog(t, 1.6, 2.3), 22, "700", "center");
+
+  // Gabinete Seccionador Principal Q1
+  drawObliqueBox(280, 340, 520, 210, depth, easeOut(prog(t, 2.1, 3.0)), 2.8, true);
+  drawTextProg("Q1 · INTERRUPTOR GENERAL (63 A)", 540, 455, prog(t, 2.6, 3.3), 21, "700", "center");
+
+  // Bajada a barras colectoras
+  const pBusDrop = easeOut(prog(t, 2.9, 3.5));
+  drawPathProg([[360, 550],[360, 660]], pBusDrop, 3.0);
+  drawPathProg([[540, 550],[540, 660]], pBusDrop, 3.0);
+  drawPathProg([[720, 550],[720, 660]], pBusDrop, 3.0);
+
+  // Barras colectoras R, S, T (ganan profundidad oblicua)
+  const pBars = easeOut(prog(t, 3.2, 4.0));
+  drawObliqueBox(180, 660, 720, 22, depth*0.65, pBars, 2.4);
+  drawObliqueBox(180, 720, 720, 22, depth*0.65, pBars, 2.4);
+  drawObliqueBox(180, 780, 720, 22, depth*0.65, pBars, 2.4);
+  drawTextProg("R", 145, 679, prog(t, 3.5, 4.0), 22, "700");
+  drawTextProg("S", 145, 739, prog(t, 3.6, 4.1), 22, "700");
+  drawTextProg("T", 145, 799, prog(t, 3.7, 4.2), 22, "700");
+
+  // Transformador / Carga Motor M1
+  const pLoad = easeOut(prog(t, 3.7, 4.5));
+  drawPathProg([[540, 802],[540, 960]], pLoad, 3.0);
+  drawObliqueBox(390, 960, 300, 220, depth, pLoad, 2.8, false);
+  if (pLoad > 0.6) {
+    ctx.save();
+    ctx.strokeStyle = "#e7f0f9"; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(540, 1070, 58, 0, Math.PI*2 * clamp01((pLoad-0.6)/0.4)); ctx.stroke();
+    ctx.restore();
+    drawTextProg("M1", 540, 1079, prog(t, 4.0, 4.5), 28, "700", "center");
+  }
+
+  // Derivación a Tierra en Barra T (x = 800)
+  const pGnd = easeOut(prog(t, 4.0, 4.6));
+  drawPathProg([[800, 802],[800, 1100]], pGnd, 2.0, "#e7f0f9", [10, 8]);
+  drawPathProg([[760, 1100],[840, 1100]], pGnd, 2.5);
+  drawPathProg([[774, 1118],[826, 1118]], pGnd, 2.2);
+  drawPathProg([[788, 1136],[812, 1136]], pGnd, 1.8);
+  drawTextProg("PE (TIERRA)", 800, 1172, prog(t, 4.2, 4.7), 18, "400", "center");
+
+  // FASE 3 (6.0 - 9.0s): Flujo de corriente y Nota en vivo
+  if (t >= 6.0) {
+    const fault = t >= 9.0;
+    const flowSpeed = fault ? 0 : 280;
+    const phase = (t * flowSpeed) % 720;
+    // Pulsos recorriendo la barra S y bajando a M1
+    if (!fault) {
+      ctx.save();
+      ctx.fillStyle = "#ffffff";
+      for (let k = 0; k < 4; k++) {
+        const px = 180 + ((phase + k * 180) % 720);
+        ctx.beginPath(); ctx.arc(px, 731, 5, 0, Math.PI*2); ctx.fill();
+      }
+      const py = 802 + ((t * 180) % 158);
+      ctx.beginPath(); ctx.arc(540, py, 6, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Caja de Nota técnica (Subtítulo en zona libre inferior-izquierda)
+    const pNote = easeOut(prog(t, 6.2, 7.0));
+    drawObliqueBox(76, 1250, 560, 190, 0, pNote, 1.8);
+    drawTextProg("NOTE 1 // MEDICIÓN EN BARRA", 98, 1295, prog(t, 6.4, 7.1), 20, "700");
+    const vTxt = fault ? "V = 380 V   |   I = 184 A (PICO)" : "V = 380 V   |   I = 42 A";
+    const pTxt = fault ? "CORRIENTE DE FUGA DETECTADA" : "P = 15,96 kW  (RÉGIMEN NOMINAL)";
+    drawTextProg(vTxt, 98, 1345, prog(t, 6.7, 7.5), 22, "400", "left", fault ? "#ff8a8a" : "#e7f0f9");
+    drawTextProg(pTxt, 98, 1395, prog(t, 7.0, 7.9), 22, "700", "left", fault ? "#ff6b6b" : "#e7f0f9");
+
+    // Amperímetro analógico (Machine acting)
+    const cx = 820, cy = 1345, r = 82;
+    ctx.save();
+    ctx.strokeStyle = "#e7f0f9"; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 0.85, Math.PI * 2.15); ctx.stroke();
+    let ang;
+    if (!fault) {
+      ang = Math.PI * 1.42 + Math.sin(t * 5) * 0.04;
+    } else {
+      const ft = prog(t, 9.0, 9.6);
+      ang = Math.PI * 1.42 + easeOut(ft) * 0.65 + Math.sin(t * 40) * 0.06;
+    }
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang)*(r-14), cy + Math.sin(ang)*(r-14));
+    ctx.strokeStyle = fault ? "#ff5252" : "#ffffff"; ctx.lineWidth = 3.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI*2); ctx.fillStyle = "#e7f0f9"; ctx.fill();
+    ctx.restore();
+    drawTextProg("AMP", cx, cy + 44, 1, 20, "700", "center");
+  }
+
+  // FASE 4 (9.0 - 12.0s): Falla a tierra — El único símbolo que rompe el 2D + Sello Rojo
+  if (t >= 9.0) {
+    const pFault = prog(t, 9.0, 9.4);
+    // Glow sobre el punto de falla (x=800, y=791)
+    const pulse = 0.75 + 0.25 * Math.sin(t * 22);
+    const g = ctx.createRadialGradient(800, 791, 4, 800, 791, 95 * pulse);
+    g.addColorStop(0, "rgba(255,255,255,0.95)");
+    g.addColorStop(0.35, "rgba(255,110,110,0.55)");
+    g.addColorStop(1, "rgba(255,60,60,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(800, 791, 95 * pulse, 0, Math.PI*2); ctx.fill();
+
+    // Arco eléctrico
+    ctx.save();
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(800, 791);
+    for (let s = 1; s <= 5; s++) {
+      ctx.lineTo(800 + Math.sin(t*60 + s*3)*18, 791 + s*56);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    // Sello rojo de goma (el único color no-azul del estilo Blueprint)
+    if (t >= 9.45) {
+      const sProg = easeOut(prog(t, 9.45, 9.65));
+      const scale = 1.35 - 0.35 * sProg;
+      ctx.save();
+      ctx.translate(780, 1520);
+      ctx.rotate(-0.14);
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = 0.88 * sProg;
+      ctx.strokeStyle = "#e63946"; ctx.lineWidth = 6;
+      ctx.strokeRect(-210, -48, 420, 96);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-200, -38, 400, 76);
+      ctx.fillStyle = "#e63946";
+      ctx.font = "700 40px Consolas, monospace";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("FALLA A TIERRA", 0, 2);
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+let playing = true, simT = 0, last = performance.now();
+const playBtn = document.getElementById("playBtn");
+const timeLbl = document.getElementById("timeLbl");
+
+playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? "⏸ Pausar" : "▶ Reproducir"; };
+document.getElementById("restartBtn").onclick = () => { simT = 0; playing = true; playBtn.textContent = "⏸ Pausar"; };
+
+function loop(now) {
+  const dt = (now - last) / 1000;
+  last = now;
+  if (playing) {
+    simT += dt;
+    if (simT > DUR) simT = 0;
+  }
+  render(simT);
+  timeLbl.textContent = `${simT.toFixed(1)} / ${DUR.toFixed(1)} s`;
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
