@@ -93,7 +93,7 @@ const save=()=>{try{localStorage.setItem(K,JSON.stringify(st))}catch(e){}};let f
 function render(){const g=document.getElementById("g");g.innerHTML="";
 REFS.filter(r=>{const m=(st[r.id]||{}).marca;return filtro=="todos"||r.tipo==filtro||m==filtro}).forEach(r=>{
 const s=st[r.id]||{};const c=document.createElement("div");c.className="card "+(s.marca||"");
-c.innerHTML=`<div class="media">${r.kind==="iframe"?`<iframe src="${r.src}" style="width:100%;height:100%;border:0;background:#0b0f14"></iframe>`:`<video src="${r.src}" muted loop playsinline preload="metadata" controls></video>`}</div>
+c.innerHTML=`<div class="media">${r.kind==="iframe"?`<iframe src="${r.src}" style="width:100%;height:100%;border:0;background:#0b0f14"></iframe>`:`<video src="${r.src}#t=0.1" muted loop playsinline preload="metadata" controls></video>`}</div>
 <div class="body"><div><span class="tag tipo">${r.tipo=="externa"?"REFERENCIA":"PRUEBA PROPIA"}</span>${r.tags.map(t=>`<span class="tag">${t}</span>`).join("")}<span class="tag">${r.estado}</span></div>
 <h2>${r.titulo}</h2><div class="k">${r.autor}</div><div><span class="k">Técnica · </span>${r.tecnica}</div><div><span class="k">Para nosotros · </span>${r.uso}</div>
 <textarea placeholder="Nota (qué te gusta, qué tomar)">${s.nota||""}</textarea>
